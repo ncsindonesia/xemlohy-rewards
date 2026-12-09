@@ -166,64 +166,143 @@
 
 
   // ------------------------------------------------------------- WhatsApp messages
-  var WAK = { welcome: "Selamat datang", points: "Poin masuk", redeem_requested: "Penukaran diterima", redeem_approved: "Penukaran disetujui",
+  var WAK = { welcome: "Selamat datang", welcome_retailer: "Toko didaftarkan", points: "Poin masuk", redeem_requested: "Penukaran diterima", redeem_approved: "Penukaran disetujui",
     redeem_shipped: "Hadiah dikirim", redeem_completed: "Penukaran selesai", redeem_rejected: "Penukaran ditolak", retailer_verified: "Toko terverifikasi",
     retailer_rejected: "Toko ditolak", review_approved: "Poin tertahan disetujui", review_rejected: "Poin tertahan ditolak", points_adjusted: "Penyesuaian poin",
     member_blocked: "Akun dibekukan", member_active: "Akun diaktifkan", report: "Laporan diterima", test: "Tes" };
-  var WAS = { manual: ["warn", "Perlu dikirim"], new: ["warn", "Perlu dikirim"], queued: ["", "Diproses gateway"], sent: ["grey", "Terkirim"], failed: ["bad", "Gagal"], skipped: ["grey", "Dilewati"] };
+  var WAS = { manual: ["warn", "Perlu dikirim"], new: ["warn", "Perlu dikirim"], queued: ["", "Diproses"], sent: ["grey", "Terkirim"], failed: ["bad", "Gagal"], skipped: ["grey", "Dilewati"] };
+  // Botcake answers with a list whose exact shape may vary: collect every object that has an id and a name
+  function findTemplates(o, out) {
+    out = out || [];
+    if (Array.isArray(o)) o.forEach(function (x) { findTemplates(x, out); });
+    else if (o && typeof o === "object") {
+      var id = o.template_id || o.id, nm = o.name || o.template_name;
+      if (id && nm && typeof nm === "string") out.push({ id: String(id), name: nm, status: o.status || "", language: o.language || "" });
+      Object.keys(o).forEach(function (k) { if (o[k] && typeof o[k] === "object") findTemplates(o[k], out); });
+    }
+    var seen = {}; return out.filter(function (t) { if (seen[t.id]) return false; seen[t.id] = 1; return true; });
+  }
+  function copyText(t) {
+    (navigator.clipboard ? navigator.clipboard.writeText(t) : Promise.reject()).then(function () { toast("Disalin"); }, function () {
+      var x = document.createElement("textarea"); x.value = t; document.body.appendChild(x); x.select(); try { document.execCommand("copy"); toast("Disalin"); } catch (e) {} x.remove();
+    });
+  }
   function pWa() {
     var st = (location.hash.split("?s=")[1]) || "todo";
     return rpc("admin_wa_outbox", { p_status: st }).then(function (d) {
-      var admin = can(["admin"]), c = d.counts || {}, auto = d.provider === "fonnte";
+      var admin = can(["admin"]), c = d.counts || {}, prov = d.provider, bot = prov === "botcake", fon = prov === "fonnte", auto = bot || fon;
       var todo = (c.manual || 0) + (c.new || 0) + (c.failed || 0);
-      var warn = !d.notify ? "Pengiriman WhatsApp sedang dimatikan (wa_notify = false): tidak ada pesan baru yang dibuat." :
-        auto && !d.token_set ? "Mode otomatis dipilih tetapi token Fonnte belum diisi: pesan masuk daftar manual." :
-        auto && !d.net_ready ? "Ekstensi pg_net belum aktif di Supabase: pesan masuk daftar manual. Jalankan ulang 01_schema.sql atau aktifkan pg_net di Database > Extensions." : "";
-      setMain('<div class="head"><h1>Pesan WhatsApp ke anggota</h1><div class="toolbar"><select class="input" id="st">' +
-        [["todo", "Perlu dikirim (" + todo + ")"], ["queued", "Diproses gateway"], ["sent", "Terkirim"], ["failed", "Gagal"], ["skipped", "Dilewati"], ["all", "Semua"]].map(function (o) {
+      // one row per Meta template (two events can share one template)
+      var groups = {}, order = [];
+      (d.templates || []).forEach(function (t) { if (!groups[t.template_name]) { groups[t.template_name] = { t: t, kinds: [] }; order.push(t.template_name); } groups[t.template_name].kinds.push(t.kind); });
+      var missing = order.filter(function (n) { return !groups[n].t.template_id; }).length;
+      var warn = !d.notify ? "Pengiriman WhatsApp sedang dimatikan: tidak ada pesan baru yang dibuat." :
+        bot && (!d.botcake_token_set || !d.botcake_page_id) ? "Mode WhatsApp resmi dipilih tetapi Page ID atau token Botcake belum diisi: pesan masuk daftar manual." :
+        bot && missing ? missing + " template belum punya Template ID: pesan jenis itu masih masuk daftar manual sampai ID-nya diisi." :
+        fon && !d.token_set ? "Mode Fonnte dipilih tetapi token Fonnte belum diisi: pesan masuk daftar manual." :
+        auto && !d.net_ready ? "Ekstensi pg_net belum aktif di Supabase: pesan masuk daftar manual. Aktifkan pg_net di Database > Extensions lalu jalankan ulang 01_schema.sql." : "";
+      var provName = bot ? "otomatis lewat WhatsApp resmi (Pancake/Botcake)" : fon ? "otomatis lewat Fonnte" : "manual oleh admin";
+
+      var html = '<div class="head"><h1>Pesan WhatsApp ke anggota</h1><div class="toolbar"><select class="input" id="st">' +
+        [["todo", "Perlu dikirim (" + todo + ")"], ["queued", "Diproses"], ["sent", "Terkirim"], ["failed", "Gagal"], ["skipped", "Dilewati"], ["all", "Semua"]].map(function (o) {
           return '<option value="' + o[0] + '"' + (o[0] === st ? " selected" : "") + ">" + o[1] + "</option>"; }).join("") + "</select></div></div>" +
-        '<section class="card"><h2>Cara kirim: ' + (auto ? "otomatis lewat Fonnte" : "manual oleh admin") + "</h2>" +
-        '<p class="muted">' + (auto ? "Pesan dikirim otomatis dari nomor WhatsApp yang terhubung di Fonnte. Pesan yang gagal muncul di daftar Perlu dikirim."
+        '<section class="card"><h2>Cara kirim: ' + provName + "</h2>" +
+        '<p class="muted">' + (bot ? "Pesan dikirim otomatis dari nomor WhatsApp Business resmi NCS lewat Pancake/Botcake, memakai template yang sudah disetujui Meta. Balasan petani masuk ke inbox Pancake."
+          : fon ? "Pesan dikirim otomatis dari nomor WhatsApp yang terhubung di Fonnte."
           : "Setiap ada poin masuk, penukaran, atau perubahan status, pesan siap kirim muncul di bawah. Klik <b>Buka WhatsApp</b> (pesan sudah terisi), kirim, lalu klik <b>Terkirim</b>.") +
-        " Pesan poin digabung: beberapa scan dalam ±1 menit menjadi satu pesan berisi total poin.</p>" + (warn ? errBox(warn) : "") +
-        (admin ? '<div class="toolbar" style="margin-top:10px"><label>Cara kirim <select class="input" id="prov"><option value="manual">Manual oleh admin</option><option value="fonnte">Otomatis (Fonnte)</option></select></label>' +
-          '<label>Token Fonnte <input class="input" id="tok" type="password" autocomplete="off" placeholder="' + (d.token_set ? "sudah tersimpan (isi untuk ganti)" : "tempel token dari fonnte.com") + '"></label>' +
-          '<button class="btn ghost" id="tok-save">Simpan</button>' + (d.token_set ? '<button class="btn ghost" id="tok-del">Hapus token</button>' : "") + "</div>" +
-          '<div class="toolbar" style="margin-top:8px"><label><input type="checkbox" id="notify"' + (d.notify ? " checked" : "") + "> Kirim pesan WhatsApp ke anggota</label>" +
-          '<input class="input" id="test-ph" placeholder="No. HP untuk tes, mis. 0812..." style="max-width:220px"><button class="btn ghost" id="test">Kirim pesan tes</button></div>' : "") +
-        "</section>" +
-        '<section class="card">' + table([
+        " Pesan yang belum bisa dikirim otomatis tetap muncul di daftar Perlu dikirim. Pesan poin digabung: beberapa scan dalam ±1 menit menjadi satu pesan berisi total poin.</p>" + (warn ? errBox(warn) : "") +
+        (admin ? '<div class="toolbar" style="margin-top:10px"><label>Cara kirim <select class="input" id="prov"><option value="manual">Manual oleh admin</option>' +
+          '<option value="botcake">Otomatis: WhatsApp resmi (Pancake/Botcake)</option><option value="fonnte">Otomatis: Fonnte</option></select></label>' +
+          '<label><input type="checkbox" id="notify"' + (d.notify ? " checked" : "") + "> Kirim pesan WhatsApp ke anggota</label></div>" +
+          (fon ? '<div class="toolbar" style="margin-top:8px"><label>Token Fonnte <input class="input" id="tok" type="password" autocomplete="off" placeholder="' + (d.token_set ? "sudah tersimpan (isi untuk ganti)" : "tempel token dari fonnte.com") + '"></label>' +
+            '<button class="btn ghost" id="tok-save">Simpan</button>' + (d.token_set ? '<button class="btn ghost" id="tok-del">Hapus token</button>' : "") + "</div>" : "") +
+          '<div class="toolbar" style="margin-top:8px"><input class="input" id="test-ph" placeholder="No. HP untuk tes, mis. 0812..." style="max-width:220px"><button class="btn ghost" id="test">Kirim pesan tes</button>' +
+          (bot ? '<span class="muted">Pesan tes memakai template <b>ncs_selamat_datang</b>.</span>' : "") + "</div>" : "") +
+        "</section>";
+
+      if (bot && admin) {
+        var bl = d.botcake_list, list = [];
+        if (bl && bl.state === "done" && bl.content) { try { list = findTemplates(JSON.parse(bl.content)); } catch (e) {} }
+        html += '<section class="card"><h2>Pengaturan WhatsApp resmi (Pancake/Botcake)</h2>' +
+          '<div class="toolbar"><label>Page ID <input class="input" id="bc-page" value="' + esc(d.botcake_page_id || "") + '" placeholder="contoh: waba_116701438042188" style="min-width:240px"></label>' +
+          '<button class="btn ghost" id="bc-page-save">Simpan</button></div>' +
+          '<div class="toolbar" style="margin-top:8px"><label>Token API <input class="input" id="bc-tok" type="password" autocomplete="off" placeholder="' + (d.botcake_token_set ? "sudah tersimpan (isi untuk ganti)" : "Botcake: Settings > Integration > API") + '" style="min-width:240px"></label>' +
+          '<button class="btn ghost" id="bc-tok-save">Simpan</button>' + (d.botcake_token_set ? '<button class="btn ghost" id="bc-tok-del">Hapus token</button>' : "") + "</div>" +
+          '<p class="muted small" style="margin-top:6px">Token hanya bisa disimpan, tidak bisa dibaca lagi dari website. Jika token di-refresh atau dihapus di Botcake, simpan token baru di sini.</p>' +
+          '<div class="toolbar" style="margin-top:8px"><button class="btn" id="bc-fetch">Ambil daftar template dari Botcake</button>' +
+          (list.length ? '<button class="btn ghost" id="bc-auto">Isi Template ID otomatis (' + list.length + " template)</button>" : "") +
+          (bl && bl.state === "waiting" ? '<span class="muted">Menunggu jawaban Botcake… klik refresh beberapa detik lagi.</span>' : "") +
+          (bl && bl.state === "done" && !list.length ? '<span class="muted">Jawaban Botcake: ' + esc(String(bl.error || (bl.status_code + " " + (bl.content || "")).slice(0, 200))) + "</span>" : "") + "</div>" +
+          (list.length ? '<div style="margin-top:8px">' + table([
+              { t: "Template di Botcake", f: function (x) { return "<b>" + esc(x.name) + "</b>"; } },
+              { t: "Template ID", f: function (x) { return '<code>' + esc(x.id) + "</code>"; } },
+              { t: "Status", f: function (x) { return esc(x.status); } },
+              { t: "Bahasa", f: function (x) { return esc(x.language); } }
+            ], list) + "</div>" : "") + "</section>";
+        html += '<section class="card"><h2>Template pesan (' + (order.length - missing) + "/" + order.length + " siap)</h2>" +
+          '<p class="muted">Buat setiap template di <b>WhatsApp Manager (Meta) → Message templates → Create</b>: kategori <b>Utility</b>, bahasa <b>Indonesian</b>, ' +
+          "jenis variabel <b>Name</b> (bernama), nama dan isi persis seperti di bawah, isi contoh variabel dari kolom Contoh. Setelah disetujui Meta, klik <b>Ambil daftar template dari Botcake</b> lalu <b>Isi Template ID otomatis</b>, atau tempel ID-nya manual.</p>" +
+          table([
+            { t: "Nama template", f: function (n) { var g = groups[n]; return "<b>" + esc(n) + '</b> <button class="btn sm ghost" data-copy-name="' + esc(n) + '">Salin</button><div class="muted">' + g.kinds.map(function (k) { return esc(WAK[k] || k); }).join(", ") + "</div>"; } },
+            { t: "Isi template", f: function (n) { return '<div class="wa-msg">' + esc(groups[n].t.body) + '</div><button class="btn sm ghost" data-copy-body="' + esc(n) + '">Salin isi</button>'; } },
+            { t: "Contoh variabel", f: function (n) { var ex = groups[n].t.example || {}; var k = (groups[n].t.params || []).length ? groups[n].t.params : Object.keys(ex); return k.length ? '<div class="small">' + k.map(function (x) { return "<code>{{" + esc(x) + "}}</code> " + esc(ex[x]); }).join("<br>") + "</div>" : '<span class="muted">tanpa variabel</span>'; } },
+            { t: "Template ID", f: function (n) { var t = groups[n].t; return '<input class="input" data-tid="' + esc(n) + '" value="' + esc(t.template_id || "") + '" placeholder="dari Botcake / Meta" style="max-width:170px">' +
+                '<button class="btn sm ghost" data-tsave="' + esc(n) + '">Simpan</button><div>' + (t.template_id ? '<span class="pill grey">Siap</span>' : '<span class="pill warn">Belum ada ID</span>') + "</div>"; } }
+          ], order) + "</section>";
+      }
+
+      html += '<section class="card">' + table([
           { t: "Waktu", f: function (r) { return esc(dt(r.created_at, true)) + (r.sent_at ? '<div class="muted">terkirim ' + esc(dt(r.sent_at, true)) + "</div>" : ""); } },
           { t: "Kepada", f: function (r) { return esc(r.member_type === "retailer" && r.shop_name ? r.shop_name : (r.name || "-")) + '<div class="muted">' + esc(phone(r.phone)) + "</div>"; } },
           { t: "Jenis", f: function (r) { return esc(WAK[r.kind] || r.kind); } },
           { t: "Pesan", f: function (r) { return '<div class="wa-msg">' + esc(r.message) + "</div>"; } },
-          { t: "Status", f: function (r) { var s = WAS[r.status] || ["", r.status]; return '<span class="pill ' + s[0] + '">' + s[1] + "</span>" + (r.status === "failed" && r.response ? '<div class="muted">' + esc(r.response) + "</div>" : ""); } },
+          { t: "Status", f: function (r) { var s = WAS[r.status] || ["", r.status]; return '<span class="pill ' + s[0] + '">' + s[1] + "</span>" + ((r.status === "failed" || r.status === "manual") && r.response ? '<div class="muted">' + esc(r.response) + "</div>" : ""); } },
           { t: "", f: function (r) {
             if (!admin || ["manual", "new", "failed"].indexOf(r.status) < 0) return "";
             return '<div class="btns"><a class="btn sm" target="_blank" rel="noopener" data-open="' + r.id + '" href="' + esc(waTo(r.phone, r.message)) + '">Buka WhatsApp</a>' +
               '<button class="btn sm ghost" data-mark="sent" data-id="' + r.id + '">Terkirim</button>' +
               (auto ? '<button class="btn sm ghost" data-resend="' + r.id + '">Kirim ulang otomatis</button>' : "") +
               '<button class="btn sm ghost" data-mark="skipped" data-id="' + r.id + '">Lewati</button></div>'; } }
-        ], d.rows) + "</section>");
+        ], d.rows) + "</section>";
+      setMain(html);
+
+      function saved(msg) { return function () { toast(msg || "Tersimpan"); route(); }; }
+      function fail(e) { toast(e.message); }
       $("#st").onchange = function () { location.hash = "pesan?s=" + this.value; };
       if (!admin) return;
-      $("#prov").value = d.provider;
-      $("#prov").onchange = function () { rpc("admin_save_setting", { p_key: "wa_provider", p_value: this.value }).then(function () { toast("Tersimpan"); route(); }).catch(function (e) { toast(e.message); }); };
-      $("#notify").onchange = function () { rpc("admin_save_setting", { p_key: "wa_notify", p_value: this.checked }).then(function () { toast("Tersimpan"); route(); }).catch(function (e) { toast(e.message); }); };
-      $("#tok-save").onclick = function () { var v = $("#tok").value.trim(); if (!v) return toast("Tempel token dulu"); rpc("admin_wa_set_token", { p_token: v }).then(function () { toast("Token tersimpan"); route(); }).catch(function (e) { toast(e.message); }); };
-      if ($("#tok-del")) $("#tok-del").onclick = function () { rpc("admin_wa_set_token", { p_token: "" }).then(function () { toast("Token dihapus"); route(); }); };
+      $("#prov").value = prov;
+      $("#prov").onchange = function () { rpc("admin_save_setting", { p_key: "wa_provider", p_value: this.value }).then(saved()).catch(fail); };
+      $("#notify").onchange = function () { rpc("admin_save_setting", { p_key: "wa_notify", p_value: this.checked }).then(saved()).catch(fail); };
+      if ($("#tok-save")) $("#tok-save").onclick = function () { var v = $("#tok").value.trim(); if (!v) return toast("Tempel token dulu"); rpc("admin_wa_set_token", { p_token: v, p_provider: "fonnte" }).then(saved("Token tersimpan")).catch(fail); };
+      if ($("#tok-del")) $("#tok-del").onclick = function () { rpc("admin_wa_set_token", { p_token: "", p_provider: "fonnte" }).then(saved("Token dihapus")).catch(fail); };
+      if ($("#bc-page-save")) $("#bc-page-save").onclick = function () { rpc("admin_save_setting", { p_key: "botcake_page_id", p_value: $("#bc-page").value.trim() }).then(saved()).catch(fail); };
+      if ($("#bc-tok-save")) $("#bc-tok-save").onclick = function () { var v = $("#bc-tok").value.trim(); if (!v) return toast("Tempel token dulu"); rpc("admin_wa_set_token", { p_token: v, p_provider: "botcake" }).then(saved("Token tersimpan")).catch(fail); };
+      if ($("#bc-tok-del")) $("#bc-tok-del").onclick = function () { rpc("admin_wa_set_token", { p_token: "", p_provider: "botcake" }).then(saved("Token dihapus")).catch(fail); };
+      if ($("#bc-fetch")) $("#bc-fetch").onclick = function () { var b = this; b.disabled = true; rpc("admin_wa_botcake_fetch").then(function () { toast("Meminta daftar template ke Botcake…"); setTimeout(route, 4000); }).catch(function (e) { b.disabled = false; fail(e); }); };
+      if ($("#bc-auto")) $("#bc-auto").onclick = function () {
+        var list = findTemplates(JSON.parse(d.botcake_list.content));
+        rpc("admin_wa_template_autofill", { p_list: list }).then(function (r) { toast(r.updated + " template diisi otomatis"); route(); }).catch(fail);
+      };
+      $all("[data-copy-name]").forEach(function (b) { b.onclick = function () { copyText(b.getAttribute("data-copy-name")); }; });
+      $all("[data-copy-body]").forEach(function (b) { b.onclick = function () { copyText(groups[b.getAttribute("data-copy-body")].t.body); }; });
+      $all("[data-tsave]").forEach(function (b) {
+        b.onclick = function () {
+          var n = b.getAttribute("data-tsave"), v = $('[data-tid="' + n + '"]').value;
+          Promise.all(groups[n].kinds.map(function (k) { return rpc("admin_wa_template_save", { p_kind: k, p_template_id: v, p_language: "id" }); })).then(saved()).catch(fail);
+        };
+      });
       $("#test").onclick = function () {
         rpc("admin_wa_test", { p_phone: $("#test-ph").value }).then(function (r) {
-          toast(r.result === "queued" ? "Pesan tes dikirim ke Fonnte. Cek status di daftar Semua dalam 1 menit." : "Pesan tes masuk daftar Perlu dikirim (mode manual).");
+          toast(r.result === "queued" ? "Pesan tes dikirim. Cek status di daftar Semua dalam 1 menit." : "Pesan tes masuk daftar Perlu dikirim (lihat keterangan di kolom Status).");
           setTimeout(route, 1500);
-        }).catch(function (e) { toast(e.message); });
+        }).catch(fail);
       };
       $all("[data-open]").forEach(function (a) { a.addEventListener("click", function () { var b = $('[data-mark="sent"][data-id="' + a.getAttribute("data-open") + '"]'); if (b) b.classList.remove("ghost"); }); });
       $all("[data-mark]").forEach(function (b) {
-        b.onclick = function () { rpc("admin_wa_mark", { p_ids: [+b.getAttribute("data-id")], p_status: b.getAttribute("data-mark") }).then(function () { b.closest("tr").remove(); refreshBadges(); }).catch(function (e) { toast(e.message); }); };
+        b.onclick = function () { rpc("admin_wa_mark", { p_ids: [+b.getAttribute("data-id")], p_status: b.getAttribute("data-mark") }).then(function () { b.closest("tr").remove(); refreshBadges(); }).catch(fail); };
       });
       $all("[data-resend]").forEach(function (b) {
-        b.onclick = function () { rpc("admin_wa_resend", { p_id: +b.getAttribute("data-resend") }).then(function (r) { toast(r.result === "queued" ? "Dikirim ulang" : "Gateway belum siap, tetap manual"); setTimeout(route, 1200); }).catch(function (e) { toast(e.message); }); };
+        b.onclick = function () { rpc("admin_wa_resend", { p_id: +b.getAttribute("data-resend") }).then(function (r) { toast(r.result === "queued" ? "Dikirim ulang" : "Belum bisa otomatis, lihat keterangan di kolom Status"); setTimeout(route, 1200); }).catch(fail); };
       });
     });
   }
