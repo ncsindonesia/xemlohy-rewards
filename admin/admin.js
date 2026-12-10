@@ -177,7 +177,7 @@
     if (Array.isArray(o)) o.forEach(function (x) { findTemplates(x, out); });
     else if (o && typeof o === "object") {
       var id = o.template_id || o.id, nm = o.name || o.template_name;
-      if (id && nm && typeof nm === "string") out.push({ id: String(id), name: nm, status: o.status || "", language: o.language || "" });
+      if (id && nm && typeof nm === "string") out.push({ id: String(id), name: nm, status: o.status || "", language: o.language || "", category: o.category || "" });
       Object.keys(o).forEach(function (k) { if (o[k] && typeof o[k] === "object") findTemplates(o[k], out); });
     }
     var seen = {}; return out.filter(function (t) { if (seen[t.id]) return false; seen[t.id] = 1; return true; });
@@ -237,6 +237,7 @@
               { t: "Template di Botcake", f: function (x) { return "<b>" + esc(x.name) + "</b>"; } },
               { t: "Template ID", f: function (x) { return '<code>' + esc(x.id) + "</code>"; } },
               { t: "Status", f: function (x) { return esc(x.status); } },
+              { t: "Kategori", f: function (x) { return esc(x.category); } },
               { t: "Bahasa", f: function (x) { return esc(x.language); } }
             ], list) + "</div>" : "") + "</section>";
         html += '<section class="card"><h2>Template pesan (' + (order.length - missing) + "/" + order.length + " siap)</h2>" +
@@ -247,7 +248,7 @@
             { t: "Isi template", f: function (n) { return '<div class="wa-msg">' + esc(groups[n].t.body) + '</div><button class="btn sm ghost" data-copy-body="' + esc(n) + '">Salin isi</button>'; } },
             { t: "Contoh variabel", f: function (n) { var ex = groups[n].t.example || {}; var k = (groups[n].t.params || []).length ? groups[n].t.params : Object.keys(ex); return k.length ? '<div class="small">' + k.map(function (x) { return "<code>{{" + esc(x) + "}}</code> " + esc(ex[x]); }).join("<br>") + "</div>" : '<span class="muted">tanpa variabel</span>'; } },
             { t: "Template ID", f: function (n) { var t = groups[n].t; return '<input class="input" data-tid="' + esc(n) + '" value="' + esc(t.template_id || "") + '" placeholder="dari Botcake / Meta" style="max-width:170px">' +
-                '<button class="btn sm ghost" data-tsave="' + esc(n) + '">Simpan</button><div>' + (t.template_id ? '<span class="pill grey">Siap</span>' : '<span class="pill warn">Belum ada ID</span>') + "</div>"; } }
+                '<button class="btn sm ghost" data-tsave="' + esc(n) + '">Simpan</button><div>' + (t.template_id ? '<span class="pill grey">Siap</span>' + (t.category && t.category !== "UTILITY" ? ' <span class="pill warn">' + esc(t.category) + "</span>" : "") : '<span class="pill warn">Belum ada ID</span>') + "</div>"; } }
           ], order) + "</section>";
       }
 
